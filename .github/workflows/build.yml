@@ -1,0 +1,26 @@
+# The firmware on every push and pull request: the merged image (for 0x0 / M5 Launcher) as an artefact.
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: ESP-IDF build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.1
+          target: esp32s3
+          command: |
+            idf.py build &&
+            cd build && python -m esptool --chip esp32s3 merge_bin -o EMPTY32-Cardputer.bin @flash_args
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EMPTY32-Cardputer
+          path: build/EMPTY32-Cardputer.bin

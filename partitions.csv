@@ -1,0 +1,5 @@
+# EMPTY-32 for Cardputer ADV (8 MB flash): the app holds the engine and its bank.
+# Name,    Type, SubType, Offset,   Size
+nvs,       data, nvs,     0x9000,   0x6000
+phy_init,  data, phy,     0xF000,   0x1000
+factory,   app,  factory, 0x10000,  0x3F0000

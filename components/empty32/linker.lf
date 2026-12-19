@@ -1,0 +1,12 @@
+# The engine's per-sample code in IRAM (~25 KB): from flash it runs through a 16 KB instruction cache that the two
+# cores share, and misses there cost more than the work itself. Picked by profile (gprof on the host, the GM demo).
+[mapping:empty32_hot]
+archive: libempty32.a
+entries:
+    la_synth:voice_render_block (noflash)
+    la_partial:la_partial_render (noflash)
+    la_partial:la_partial_dc_block (noflash)
+    la_partial:string_render_steady (noflash)
+    la_qoax:la_qx_run (noflash)
+    la_sc_fx:la_sc_fx_block (noflash)
+    la_sc:la_sc_render (noflash)

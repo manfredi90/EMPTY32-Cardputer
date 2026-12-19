@@ -1,0 +1,40 @@
+# A DRAFT release: the firmware built from this commit, as one merged image for 0x0 (M5 Launcher, esptool).
+# Nothing is published: the draft is reviewed and published by hand.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'version, e.g. 1.0 (tag v<version>; the same as PROJECT_VER in CMakeLists.txt)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VER: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version check
+        run: grep -q "set(PROJECT_VER \"${VER}\")" CMakeLists.txt || { echo "::error::PROJECT_VER is not ${VER}"; exit 1; }
+      - name: ESP-IDF build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.1
+          target: esp32s3
+          command: |
+            idf.py build &&
+            cd build && python -m esptool --chip esp32s3 merge_bin -o EMPTY32-Cardputer-${{ inputs.version }}.bin @flash_args
+      - name: Draft release
+        run: |
+          gh release delete "v${VER}" --yes 2>/dev/null || true
+          gh release create "v${VER}" "build/EMPTY32-Cardputer-${VER}.bin" --draft --target "${GITHUB_SHA}" \
+            --title "EMPTY-32 for Cardputer ADV ${VER}" \
+            --notes "One merged image: install it with M5 Launcher (from the SD card), or write it at 0x0 with esptool."
+          echo "::notice::draft v${VER}"
