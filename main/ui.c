@@ -19,9 +19,7 @@
 #include "ui.h"
 #include "ui_font.h"
 #include "display.h"
-#include "names.h"
 #include "files.h"
-#include "mt32_names.h"
 #include "esp_heap_caps.h"
 #include "esp_app_desc.h"
 #include <string.h>
@@ -75,14 +73,15 @@ static const char *const ui_help[UI_HELP_PAGES][2 * 7] = {
       "SPC",  "PLAY / PAUSE",
       "FN ,", "PREVIOUS SONG",
       "FN /", "NEXT SONG",
+      "FN R", "REPEAT/SHUFFLE",
       "Z..,", "NOTES (Q..I UP)",
-      "L",    "LATENCY 64/12ms",
-      "FN O", "INFO: CPU, HEAP" },
+      "L",    "LATENCY 64/12ms" },
     { "A A",  "USB: PC/ADAPTER",
       "K",    "ADAPTER: INT/EXT",
+      "FN O", "INFO: CPU, HEAP",
       "FN P", "1 OR 2 CORES",
       "/",    "NEXT PAGE, EXIT",
-      "",     "", "", "", "", "" },
+      "",     "", "", "" },
 };
 
 /* All the drawing state lives on the heap: the static RAM is the engine's. */
@@ -393,7 +392,8 @@ static void ui_paint_browser(const ui_state_t *cur)
         }
     }
     ui_rect(6, 119, 228, 1, th->line);
-    ui_fit_text(2, 120, 236, 15, "ENT:OPEN  ESC:BACK", 1, th->lbl, th->bg);
+    static const char *const foot[4] = { "ENT:OPEN  ESC:BACK", "FN R: REPEAT FOLDER", "FN R: REPEAT SONG", "FN R: SHUFFLE" };
+    ui_fit_text(2, 120, 236, 15, foot[cur->order & 3u], 1, th->lbl, th->bg);
 }
 
 static void ui_reset_prev(void)
@@ -500,11 +500,11 @@ void ui_update(const ui_state_t *cur, uint32_t now_ms)
     }
 
     uint32_t disp_prog = (cur->prog & 127u) + 1u;
-    const char *patch_name = cur->drums ? ui_kit_name(cur->mode, cur->prog)
-                           : (cur->mode == LA_MODE_GM ? gm_names[cur->prog & 127u]
-                                                      : mt32_preset_names[cur->prog & 127u]);
+    const char *patch_name = cur->no_part ? "NO PART" : cur->drums ? ui_kit_name(cur->mode, cur->prog) : cur->patch;
     int patch_changed = engine_changed || cur->kb_chan != pv->kb_chan || cur->prog != pv->prog ||
-                        cur->drums != pv->drums;
+                        cur->bank != pv->bank || cur->drums != pv->drums || cur->no_part != pv->no_part ||
+                        memcmp(cur->patch, pv->patch, sizeof cur->patch) != 0;
+    int has_number = !cur->no_part && !(cur->drums && cur->mode != LA_MODE_GM);
 
     if (show_bars) {
         /* ---- PLAYING / boot logo: bar graph ---- */
@@ -545,9 +545,8 @@ void ui_update(const ui_state_t *cur, uint32_t now_ms)
         /* bottom row: patch | partials/max | channel */
         if (zone_dirty || patch_changed) {
             char raw[24];
-            ui_u32_str(raw, disp_prog, 3u);
-            raw[3] = ' ';
-            uint32_t k = 4u;
+            uint32_t k = 0;
+            if (has_number) { ui_u32_str(raw, disp_prog, 3u); raw[3] = ' '; k = 4u; }
             for (uint32_t i = 0; i < 18u && patch_name && patch_name[i]; i++) raw[k++] = patch_name[i];
             raw[k] = '\0';
             ui_fit_text(6, 103, 140, 15, raw, 0, th->fg, th->pad);
@@ -556,7 +555,10 @@ void ui_update(const ui_state_t *cur, uint32_t now_ms)
             ui_pad_text(192, 103, 42, 15, chs, 1, 2, 1, th->fg, th->pad);
             pv->kb_chan = cur->kb_chan;
             pv->prog    = cur->prog;
+            pv->bank    = cur->bank;
             pv->drums   = cur->drums;
+            pv->no_part = cur->no_part;
+            memcpy(pv->patch, cur->patch, sizeof pv->patch);
         }
         if (zone_dirty || cur->partials != pv->partials || cur->max_partials != pv->max_partials) {
             char vb[8];
@@ -574,18 +576,20 @@ void ui_update(const ui_state_t *cur, uint32_t now_ms)
     } else {
         /* ---- IDLE / browse: big cards ---- */
         if (zone_dirty || patch_changed) {
-            char hdr[24];
-            memcpy(hdr, "CH 00   PATCH 000", 18u);
-            ui_u32_str(hdr + 3, cur->kb_chan + 1u, 2u);
-            hdr[5] = ' ';
-            ui_u32_str(hdr + 14, disp_prog, 3u);
+            char hdr[32];
+            int n = snprintf(hdr, sizeof hdr, "CH %02u", (unsigned)(cur->kb_chan & 15u) + 1u);
+            if (has_number) n += snprintf(hdr + n, sizeof hdr - (size_t)n, "   PATCH %03u", (unsigned)disp_prog);
+            if (has_number && cur->bank) snprintf(hdr + n, sizeof hdr - (size_t)n, ":%u", (unsigned)cur->bank);
             ui_pad_text(7, 43, 226, 15, hdr, 2, 2, 1, th->fg, th->pad);
             const char *pn = patch_name ? patch_name : "---";
             uint32_t sx = (ui_measure_text(pn, 2u) <= 218u) ? 2u : 1u;
             ui_pad_text(7, 58, 226, 21, pn, sx, 3u, 1u, th->fg, th->pad);
             pv->kb_chan = cur->kb_chan;
             pv->prog    = cur->prog;
+            pv->bank    = cur->bank;
             pv->drums   = cur->drums;
+            pv->no_part = cur->no_part;
+            memcpy(pv->patch, cur->patch, sizeof pv->patch);
         }
         if (zone_dirty || cur->low_latency != pv->low_latency) {
             ui_pad_text(6, 82, 112, 17, cur->low_latency ? "LOW 12ms" : "PLAY 64ms", 2, 2, 1, th->fg, th->pad);
@@ -624,9 +628,19 @@ void ui_update(const ui_state_t *cur, uint32_t now_ms)
 
     /* footer: a toast, or the key legend */
     const char *toast = ((int32_t)(cur->toast_until_ms - now_ms) > 0 && cur->toast[0]) ? cur->toast : "";
-    if (theme_changed || strncmp(toast, pv->toast, sizeof pv->toast - 1u) != 0) {
-        if (toast[0]) ui_fit_text_b(2, 120, 236, 15, toast, 1, th->fg, th->pad, true);
-        else          ui_fit_text(2, 120, 236, 15, ui_legend, 1, th->lbl, th->bg);
+    if (theme_changed || strncmp(toast, pv->toast, sizeof pv->toast - 1u) != 0 ||
+        (!toast[0] && cur->battery != pv->battery)) {
+        pv->battery = cur->battery;
+        if (toast[0]) {
+            ui_fit_text_b(2, 120, 236, 15, toast, 1, th->fg, th->pad, true);
+        } else if (cur->battery < 0) {
+            ui_fit_text(2, 120, 236, 15, ui_legend, 1, th->lbl, th->bg);
+        } else {                                      /* ... and the battery on the right */
+            char pct[8];
+            snprintf(pct, sizeof pct, "%u%%", (unsigned)cur->battery);
+            ui_pad_text(2, 120, 186, 15, ui_legend, 2, 2, 0, th->lbl, th->bg);
+            ui_pad_text(188, 120, 50, 15, pct, 2, 2, 2, th->lbl, th->bg);
+        }
         strncpy(pv->toast, toast, sizeof pv->toast - 1u);
         pv->toast[sizeof pv->toast - 1u] = '\0';
     }

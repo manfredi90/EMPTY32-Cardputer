@@ -34,13 +34,14 @@ For the MIDI file player, put `.mid` files on the microSD card (FAT32), in a `MI
 | `Tab` | mode: AUTO → MT-32 → GM/GS (kept across restarts) |
 | `;` `.` (up / down) | volume (on the codec: 80 % is 0 dB, 2 dB a step, up to +8 dB) |
 | `[` `]` | program − / + (on channel 10 in GM: the SC-55 drum sets) |
-| `9` `0` | keyboard channel − / + (EMPTY-32's knob 4); each channel keeps its own program |
+| `9` `0` | channel − / + (EMPTY-32's knob 4): the one the keyboard plays, and whose instrument is shown, also while a song plays |
 | `-` `=` | octave − / + |
 | `Esc` | full MIDI panic & reset (EMPTY-32's HOME): the engine back as at start, the mode kept |
 | `Del` | all notes off |
 | `Enter` | MIDI files on the SD card |
 | `Space` | play / pause |
 | `Fn` + `,` / `/` (left / right) | previous / next song |
+| `Fn` + `R` | in order → repeat folder (`F`) → repeat song (`1`) → shuffle (`S`) |
 | `L` | latency: 64 ms (playback, the default) / 12 ms (live playing) |
 | `K` | in adapter mode, sound: internal / external (MIDI out) / both |
 | `A` twice | USB: PC mode / adapter mode (restarts; kept across restarts) |
@@ -48,7 +49,7 @@ For the MIDI file player, put `.mid` files on the microSD card (FAT32), in a `MI
 | `Fn` + `P` | one / two cores (diagnostics) |
 | `/` | help: all the keys, on three pages |
 
-**File browser**: `;` `.` move, `Enter` opens a folder or plays a song, `Del` goes up a folder, `Esc` closes. The folder plays on, song after song, to its end. While a song plays the bottom line shows its time and name.
+**File browser**: `;` `.` move, `Enter` opens a folder or plays a song, `Del` goes up a folder, `Esc` closes. The folder plays on, song after song, to its end, or as chosen with `Fn` + `R`. Every song starts on a freshly reset module (in AUTO, from GM/GS). While a song plays the bottom line shows its time and name; otherwise it shows the battery.
 
 ## USB
 

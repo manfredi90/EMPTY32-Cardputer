@@ -1,7 +1,7 @@
 idf_component_register(
-    SRCS "main.c" "ui.c" "synth.c" "e32bank.c" "bank_blob.S" "names.c" "keyboard.c" "display.c" "smf.c" "files.c" "usbmidi.c"
+    SRCS "main.c" "ui.c" "synth.c" "e32bank.c" "bank_blob.S" "keyboard.c" "display.c" "smf.c" "files.c" "order.c" "battery.c" "usbmidi.c"
     INCLUDE_DIRS "."
-    REQUIRES empty32 esp_app_format esp_tinyusb usb nvs_flash fatfs sdmmc esp_driver_sdspi vfs esp_driver_i2c esp_driver_i2s esp_driver_gpio esp_driver_spi esp_lcd esp_timer)
+    REQUIRES empty32 esp_app_format esp_tinyusb usb nvs_flash fatfs sdmmc esp_driver_sdspi vfs esp_driver_i2c esp_driver_i2s esp_driver_gpio esp_driver_spi esp_lcd esp_timer esp_adc)
 
 # The bank image: EMPTY-32's bank_qx.bin and gm_hybrid.bin in the engine's own layout, linked in as rodata.
 set(BANK_IMAGE "${CMAKE_BINARY_DIR}/bank.e32")

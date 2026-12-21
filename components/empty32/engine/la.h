@@ -202,6 +202,14 @@ uint32_t la_qx_readers(void);
 void la_gm_budget_stats(uint32_t *shed, uint32_t *stolen);
 uint32_t la_active_voices(void);
 uint32_t la_part_partials(uint8_t part);     /* partials allocated to a part */
+/* Cardputer port: what a MIDI channel (0..15) plays now, for a display: the timbre's own name (uploaded and edited
+ * ones too), its program and GS bank. False: no part listens to the channel. Read-only, from any task. */
+typedef struct {
+    uint8_t program, bank;       /* MT-32: the last program change (or the default) */
+    uint8_t rhythm;              /* the rhythm part / a drum part: program is the kit */
+    char    name[13];
+} la_channel_info_t;
+int      la_channel_info(uint8_t ch, la_channel_info_t *out);
 /* Per-part logarithmically scaled activity meter (0..255, instant attack / smooth decay). */
 void     la_part_levels(uint8_t out[LA_PARTS]);
 

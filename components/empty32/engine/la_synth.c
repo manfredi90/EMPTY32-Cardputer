@@ -318,9 +318,12 @@ void la_part_refresh_timbre(uint8_t part)
            resolve_timbre(pt[LA_PATCH_TIMBRE_GROUP], pt[LA_PATCH_TIMBRE_NUM]), LA_TIMBRE_RAW);
 }
 
+static uint8_t g_mt_program[8];                 /* Cardputer port: for la_channel_info() only */
+
 void la_part_program(uint8_t part, uint8_t program)
 {
     if (part >= 8) return;
+    g_mt_program[part] = program & 127;
     memcpy(g_patch_temp + part * LA_PATCH_TEMP_STRIDE, g_patch_mem + (program & 127) * 8, 8);
     la_part_refresh_timbre(part);
 }
@@ -449,6 +452,28 @@ void la_set_mode(uint8_t mode)
 }
 
 uint8_t la_get_mode(void) { return g_mode; }
+
+/* Cardputer port: see la.h */
+int la_channel_info(uint8_t ch, la_channel_info_t *out)
+{
+    memset(out, 0, sizeof *out);
+    uint8_t part = ch < LA_CHANNELS ? g_chan_part[ch] : 0xFF;
+    if (part >= LA_PARTS) return 0;
+    const la_part_t *p = &g_part[part];
+    out->rhythm = p->rhythm != 0;
+    if (g_mode == LA_MODE_GM) {
+        out->program = p->program;
+        out->bank = p->bank;
+        uint16_t t = p->rhythm ? 0xFFFF : la_sc_tone_for(p->bank, p->program);
+        if (t < SC_TONES) memcpy(out->name, sc_tones[t].name, sizeof out->name - 1);
+    } else if (part < 8) {
+        out->program = g_mt_program[part];
+        memcpy(out->name, g_timbre_temp + part * LA_TIMBRE_SLOT, 10);
+    }
+    for (int i = 0; i < 12 && out->name[i]; i++)
+        if (out->name[i] < 0x20 || out->name[i] > 0x7E) out->name[i] = ' ';
+    return 1;
+}
 void la_set_mode_lock(int locked) { g_mode_locked = (uint8_t)(locked != 0); }
 int  la_get_mode_lock(void) { return g_mode_locked; }
 

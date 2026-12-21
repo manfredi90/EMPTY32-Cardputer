@@ -16,8 +16,11 @@ bool synth_sysex(const uint8_t *msg, size_t len);       /* F0 ... F7 */
 bool synth_sysex_body(const uint8_t *body, size_t len); /* the same without its F0 (as a MIDI file stores it) */
 void synth_panic(void);                                 /* all notes and sounds off, every channel */
 /* EMPTY-32's "Full MIDI Panic & Reset" (the FM-1's HOME): the pending MIDI dropped, the engine reset as at start
- * (sounds, controllers, custom timbres and drum edits, LCD), the mode kept. Returns once done. */
+ * (sounds, controllers, custom timbres and drum edits, LCD), the mode kept. Returns once done. With external
+ * sound the module on the MIDI out is reset too. */
 void synth_reset_all(void);
+/* The same before a song: as at start, so AUTO is back in GM/GS too (nothing of the last song is left). */
+void synth_reset_for_song(void);
 
 /* Operating mode: AUTO follows SysEx (GM/GS reset -> GM, MT-32 data -> MT-32), the others are locked. */
 enum synth_mode { SYNTH_AUTO = 0, SYNTH_MT32, SYNTH_GM };

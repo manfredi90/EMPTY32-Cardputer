@@ -35,7 +35,7 @@ static StreamBufferHandle_t midi_in;
 static SemaphoreHandle_t midi_lock;           /* whole messages: several tasks write */
 static volatile unsigned volume = 80;                 /* % of the codec DAC scale: 80 = 0 dB */
 static volatile enum synth_mode mode_setting = SYNTH_AUTO, mode_request = SYNTH_AUTO;
-static volatile bool mode_dirty, reset_request;
+static volatile bool mode_dirty, reset_request, restart_auto;
 static volatile bool dual_request = true;
 static bool dual_on = true;
 static volatile uint32_t late_blocks;
@@ -169,14 +169,26 @@ static void guard_step(uint32_t rus)
 
 /* ---- the audio task ---- */
 
+static void engine_reset(void)
+{
+    la_midi_byte(0xF6);                                /* the parser: no SysEx, no running status, no half message */
+    la_reset_all();                                    /* voices, sustain, effects, controllers, custom timbres, LCD */
+    la_set_analog_output(1);
+    cap = CAP_MAX; rus_ema = 0; cool = 0;              /* the GM partial guard starts over */
+    la_set_gm_partial_limit(0);
+}
+
 static void apply_mode(void)
 {
+    uint8_t was = la_get_mode();
     switch (mode_request) {
     case SYNTH_MT32: la_set_mode_lock(0); la_set_mode(LA_MODE_MT32); la_set_mode_lock(1); break;
     case SYNTH_GM:   la_set_mode_lock(0); la_set_mode(LA_MODE_GM);   la_set_mode_lock(1); break;
     default:         la_set_mode_lock(0); la_set_mode(LA_MODE_GM);   break;     /* AUTO starts in GM/GS, as EMPTY-32 */
     }
     mode_setting = mode_request;
+    if (la_get_mode() != was) engine_reset();          /* the other module, from its clean state (as the engine's own
+                                                        * switch on MT-32 SysEx does) */
 }
 
 static void audio_task(void *arg)
@@ -190,11 +202,8 @@ static void audio_task(void *arg)
             xSemaphoreTake(midi_lock, portMAX_DELAY);
             xStreamBufferReset(midi_in);               /* the MIDI not read yet: dropped */
             xSemaphoreGive(midi_lock);
-            la_midi_byte(0xF6);                        /* the parser: no SysEx, no running status, no half message */
-            la_reset_all();                            /* voices, sustain, effects, controllers, custom timbres, LCD */
-            la_set_analog_output(1);
-            cap = CAP_MAX; rus_ema = 0; cool = 0;      /* the GM partial guard starts over */
-            la_set_gm_partial_limit(0);
+            if (restart_auto) { restart_auto = false; apply_mode(); }
+            engine_reset();
             reset_request = false;
         }
         if (dual_request != dual_on) {                 /* between blocks: no split is in flight */
@@ -297,10 +306,34 @@ void synth_panic(void)
     }
 }
 
+/* The module on the MIDI out: silence, then the GS reset and the MT-32's "all parameters reset" (each module
+ * ignores the other's), and the time they take. */
+static void external_reset(void)
+{
+    static const uint8_t gs[] = { 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7 };
+    static const uint8_t mt[] = { 0x41, 0x10, 0x16, 0x12, 0x7F, 0x00, 0x00, 0x01, 0x00, 0xF7 };
+    if (route == SYNTH_ROUTE_INT || !usbmidi_can_send()) return;
+    for (uint8_t ch = 0; ch < 16; ++ch) {
+        const uint8_t pedal[3] = { (uint8_t)(0xB0 | ch), 64, 0 }, off[3] = { (uint8_t)(0xB0 | ch), 123, 0 };
+        usbmidi_send(pedal, 3);
+        usbmidi_send(off, 3);
+    }
+    usbmidi_send_sysex_body(gs, sizeof gs);
+    usbmidi_send_sysex_body(mt, sizeof mt);
+    vTaskDelay(pdMS_TO_TICKS(250));
+}
+
 void synth_reset_all(void)
 {
+    external_reset();
     reset_request = true;
     while (reset_request) vTaskDelay(1);
+}
+
+void synth_reset_for_song(void)
+{
+    restart_auto = true;
+    synth_reset_all();
 }
 
 void synth_set_dual_core(bool on) { dual_request = on; }

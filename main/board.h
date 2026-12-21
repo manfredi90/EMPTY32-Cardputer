@@ -27,3 +27,6 @@
 #define BOARD_SD_MOSI        14
 #define BOARD_SD_MISO        39
 #define BOARD_SD_CS          12
+
+/* The battery, through a 1:2 divider: GPIO 10 */
+#define BOARD_BAT_ADC_CH ADC_CHANNEL_9

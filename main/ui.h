@@ -6,7 +6,7 @@
 #include "mt32_sysex.h"
 
 enum { UI_MODE_MT = 0, UI_MODE_GM = 1, UI_MODE_AUTO = 2 };
-#define UI_HELP_PAGES 3
+#define UI_HELP_PAGES 3             /* (keep in step with ui_help) */
 
 typedef struct {
     uint8_t  ui_mode;            /* UI_MODE_*: the theme */
@@ -18,8 +18,12 @@ typedef struct {
     uint8_t  rev_mode, rev_time, rev_level;
     uint8_t  kb_chan;            /* 0..15 */
     int8_t   kb_oct;             /* -3..+4 */
-    uint8_t  prog;               /* 0..127 */
-    uint8_t  drums;              /* the keyboard plays the rhythm part */
+    uint8_t  prog, bank;         /* what that channel plays now: program 0..127, GS bank (0: the main tones) */
+    char     patch[13];          /* ... its name */
+    uint8_t  drums;              /* ... it is the rhythm part */
+    uint8_t  no_part;            /* ... no part listens to it (MT-32: channels 1 and 11..16) */
+    int8_t   battery;            /* 0..100 %, -1: not known */
+    uint8_t  order;              /* the player's order (order.h) */
     uint8_t  help;               /* 0: the normal screen, 1..UI_HELP_PAGES: the key help page shown */
     uint8_t  browse;             /* the SD file browser is open (files.c's current folder) */
     uint16_t sel;                /* its selected item */

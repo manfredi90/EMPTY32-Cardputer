@@ -2,8 +2,7 @@
 /* EMPTY-32 for the M5Stack Cardputer ADV: Mike Saarna's clean-room MT-32 and GM/GS sound module
  * (https://github.com/msaarna/empty32), on the ESP32-S3.
  * The engine and its bank, AUTO / MT-32 / GM modes, USB-MIDI (PC or adapter), a MIDI file player from the SD card,
- * the keyboard as a piano,
- * and EMPTY-32's own LCD interface (ui.c). */
+ * the keyboard as a piano, and EMPTY-32's own LCD interface (ui.c). */
 #include "board.h"
 #include "synth.h"
 #include "e32bank.h"
@@ -12,16 +11,16 @@
 #include "ui.h"
 #include "smf.h"
 #include "files.h"
-#include "names.h"
+#include "order.h"
+#include "battery.h"
 #include "usbmidi.h"
 #include "la.h"
-#include "mt32_names.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
-#include "esp_system.h"
+#include "esp_random.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -32,13 +31,11 @@
 
 static const char *TAG = "main";
 
-
 #define KBD_CH 1                       /* MIDI channel 2: MT-32 part 1, and a GM channel (the start) */
-#define DRUM_CH 9                      /* channel 10: the MT-32 rhythm part and the GM kit */
 
-/* The keyboard's channel (EMPTY-32's knob 4) and the program it has chosen on each channel, as the FM-1 keeps them. */
+/* The keyboard's channel (EMPTY-32's knob 4). What it plays is the engine's: whatever the song, the computer or the
+ * [ ] keys last set there. */
 static unsigned kb_chan = KBD_CH, octave = 4;
-static uint8_t *chan_prog;                 /* [16], from the heap */
 static int16_t held[128];                  /* note | channel << 8 each pressed key started (-1: none) */
 static bool fn_held;
 
@@ -46,6 +43,8 @@ static bool fn_held;
 static char *song_dir;                     /* [192], heap */
 static char *song_name;                    /* [64], heap: for the footer */
 static int song_idx = -1;
+static bool song_ended;                    /* it played to its end: the next one waits for the last notes to fade */
+static uint32_t quiet_ms, ended_ms;
 
 static ui_state_t *ui;                     /* from the heap: static RAM is the engine's */
 static bool info;                          /* the footer shows CPU / buffer / heap */
@@ -100,15 +99,36 @@ static void usb_switch_and_restart(bool host)
     esp_restart();
 }
 
-static void send_program(void) { synth_midi((uint8_t)(0xC0 | kb_chan), chan_prog[kb_chan], 0); }
+static void step_program(int d)
+{
+    la_channel_info_t c;
+    if (la_channel_info((uint8_t)kb_chan, &c))
+        synth_midi((uint8_t)(0xC0 | kb_chan), (uint8_t)((c.program + 128 + d) % 128), 0);
+}
 
 static void set_channel(unsigned ch)
 {
     kb_chan = ch & 15u;
-    toast(kb_chan == DRUM_CH ? "CHANNEL 10 (DRUMS)" : "CHANNEL %u", kb_chan + 1);
+    la_channel_info_t c;
+    bool part = la_channel_info((uint8_t)kb_chan, &c);
+    toast(part && c.rhythm ? "CHANNEL %u (DRUMS)" : part ? "CHANNEL %u" : "CHANNEL %u: NO PART", kb_chan + 1);
 }
 
 /* ---- the MIDI file player ---- */
+
+static bool is_song(unsigned i) { return !files_is_dir(i); }
+
+/* The loaded song from its start, on a module as at start: nothing of the song before is left (its volumes, pitch
+ * bends, timbres, and AUTO's MT-32 mode: a GM file without a reset of its own would play on the MT-32). */
+static void start_song(void)
+{
+    song_ended = false;
+    smf_stop();
+    synth_reset_for_song();
+    for (int i = 0; i < 128; ++i) held[i] = -1;
+    smf_play();
+    ui->toast_until_ms = 0;                            /* the footer shows the song */
+}
 
 static bool play_item(unsigned i)
 {
@@ -116,8 +136,8 @@ static bool play_item(unsigned i)
     if (!path) return false;
     bool ok = files_path(i, path, 256);
     if (ok) {
+        song_ended = false;
         toast("LOADING...");
-        ui->browse = 0;
         ui_update(ui, now_ms());                       /* (a big file takes a moment to measure) */
         ok = smf_load_file(path);
     }
@@ -130,19 +150,44 @@ static bool play_item(unsigned i)
     char *dot = strrchr(song_name, '.');
     if (dot && dot != song_name) *dot = 0;
     song_idx = (int)i;
-    smf_play();
-    ui->toast_until_ms = 0;                            /* the footer shows the song */
+    start_song();
     return true;
 }
 
-/* The previous or next file in the song's folder (dir: -1 / +1). False at either end. */
+/* A song picked in the browser, which closes. */
+static void play_picked(unsigned i)
+{
+    ui->browse = 0;
+    order_picked((int)i, files_count(), is_song, song_idx >= 0 && !strcmp(files_cwd_full(), song_dir));
+    play_item(i);
+}
+
+/* The previous or next song (dir: -1 / +1) in its folder, in the player's order. False if there is none. The browser,
+ * if it is open, stays where it is. */
 static bool play_step(int dir)
 {
     if (song_idx < 0 || !files_mounted()) return false;
+    char *back = ui->browse ? heap_caps_malloc(192, MALLOC_CAP_INTERNAL) : NULL;
+    if (back) strcpy(back, files_cwd_full());
     files_set_cwd(song_dir);
-    for (int i = song_idx + dir; i >= 0 && i < (int)files_count(); i += dir)
-        if (!files_is_dir((unsigned)i) && play_item((unsigned)i)) { ui->sel = (uint16_t)i; return true; }
-    return false;
+    bool ok = false;
+    int i = song_idx;
+    for (unsigned tries = files_count(); tries && !ok; --tries) {      /* (past files that do not play) */
+        i = order_step(i, dir, files_count(), is_song);
+        if (i < 0) break;
+        ok = play_item((unsigned)i);
+    }
+    if (back) { files_set_cwd(back); free(back); ++ui->browse_version; }
+    return ok;
+}
+
+static void next_order(void)
+{
+    static const char *const names[ORDER_MODES] = { "PLAY IN ORDER", "REPEAT FOLDER", "REPEAT SONG", "SHUFFLE" };
+    order_set((enum play_order)((order_get() + 1) % ORDER_MODES));
+    ui->order = (uint8_t)order_get();
+    ++ui->browse_version;
+    toast("%s", names[order_get()]);
 }
 
 static void open_browser(void)
@@ -166,7 +211,7 @@ static void browser_key(int k)
     case KEY_ENTER:
         if (!files_mounted()) { if (files_mount()) files_list(); ui->sel = 0; break; }
         if (ui->sel < n && files_is_dir(ui->sel)) { files_enter(ui->sel); ui->sel = 0; break; }
-        if (ui->sel < n) play_item(ui->sel);
+        if (ui->sel < n) play_picked(ui->sel);
         break;
     case KEY_BACKSPACE:
         if (n && !strcmp(files_name(0), "..")) { files_enter(0); ui->sel = 0; }
@@ -189,9 +234,10 @@ static void key_event(const struct key_event *ev)
         if (!play_step(k == ',' ? -1 : 1)) toast(k == ',' ? "FIRST SONG" : "LAST SONG");
         return;
     }
+    if (ev->pressed && fn_held && k == 'r') { next_order(); return; }   /* fn + R: in order, repeat, shuffle */
     if (ev->pressed && k == ' ') {                                   /* space: play / pause */
         if (smf_playing()) { smf_pause(!smf_paused()); }
-        else if (smf_loaded()) { smf_play(); ui->toast_until_ms = 0; }
+        else if (smf_loaded()) start_song();
         else open_browser();
         return;
     }
@@ -203,7 +249,7 @@ static void key_event(const struct key_event *ev)
     if (s >= 0) {
         if (ev->pressed) {
             int ch = (int)kb_chan;
-            int note = ch == DRUM_CH ? 36 + s : (int)octave * 12 + s;   /* the kit from its bass drum */
+            int note = ui->drums ? 36 + s : (int)octave * 12 + s;   /* the kit from its bass drum */
             if (note > 127) return;
             held[k] = (int16_t)(note | ch << 8);
             synth_midi((uint8_t)(0x90 | ch), (uint8_t)note, 100);
@@ -215,8 +261,8 @@ static void key_event(const struct key_event *ev)
     }
     if (!ev->pressed) return;
     switch (k) {
-    case '[': chan_prog[kb_chan] = (uint8_t)((chan_prog[kb_chan] + 127) % 128); send_program(); break;
-    case ']': chan_prog[kb_chan] = (uint8_t)((chan_prog[kb_chan] + 1) % 128);   send_program(); break;
+    case '[': step_program(-1); break;
+    case ']': step_program(1);  break;
     case '9': set_channel(kb_chan + 15); break;                          /* channel - / + */
     case '0': set_channel(kb_chan + 1); break;
     case '-': if (octave > 1) --octave; toast("OCTAVE %+d", (int)octave - 4); break;
@@ -224,26 +270,21 @@ static void key_event(const struct key_event *ev)
     case ';': synth_set_volume(synth_volume() + 5); toast("VOLUME %u%%", synth_volume()); break;          /* up */
     case '.': synth_set_volume(synth_volume() >= 5 ? synth_volume() - 5 : 0); toast("VOLUME %u%%", synth_volume()); break;
     case '`':                                                            /* esc: full MIDI panic & reset */
+        song_ended = false;
         smf_stop();
         synth_reset_all();
-        if (synth_route() != SYNTH_ROUTE_INT) synth_panic();          /* (the external module: all notes off) */
-        memset(chan_prog, 0, 16);
         for (int i = 0; i < 128; ++i) held[i] = -1;
         toast("MIDI RESET!");
         break;
     case KEY_TAB: {                                                      /* AUTO -> MT-32 -> GM -> AUTO */
         enum synth_mode m = (enum synth_mode)((synth_mode_setting() + 1) % 3);
-        bool was_mt32 = synth_is_mt32();
         synth_set_mode(m);
         setting_set("mode", (uint8_t)m);                              /* (the mode at the next start too) */
-        vTaskDelay(pdMS_TO_TICKS(10));
-        if (synth_is_mt32() != was_mt32) memset(chan_prog, 0, 16);   /* another engine: its programs start over */
-        send_program();
         toast(m == SYNTH_AUTO ? "MODE: AUTO" : m == SYNTH_MT32 ? "MODE: MT-32" : "MODE: GM/GS");
         break;
     }
     case KEY_ENTER: open_browser(); break;
-    case KEY_BACKSPACE: smf_stop(); synth_panic(); toast("ALL NOTES OFF"); break;
+    case KEY_BACKSPACE: song_ended = false; smf_stop(); synth_panic(); toast("ALL NOTES OFF"); break;
     case 'l': synth_set_low_latency(!synth_low_latency()); toast(synth_low_latency() ? "LATENCY 12ms (LIVE)" : "LATENCY 64ms (PLAY)"); break;
     case '/': ui->help = 1; break;
     case 'a': {                                                          /* USB role: press twice */
@@ -301,8 +342,14 @@ static void refresh(void)
     ui->rev_level = sys[LA_SYS_REVERB_LEVEL] & 7u;
     ui->kb_chan = (uint8_t)kb_chan;
     ui->kb_oct = (int8_t)((int)octave - 4);
-    ui->prog = chan_prog[kb_chan];
-    ui->drums = kb_chan == DRUM_CH;
+    la_channel_info_t c;
+    ui->no_part = !la_channel_info((uint8_t)kb_chan, &c);
+    ui->prog = c.program;
+    ui->bank = c.bank;
+    ui->drums = c.rhythm;
+    memcpy(ui->patch, c.name, sizeof ui->patch);
+    static uint32_t bat_ms;
+    if (!bat_ms || now - bat_ms >= 2000u) { bat_ms = now | 1u; ui->battery = (int8_t)battery_percent(); }
     ui->vol_pct = (uint8_t)synth_volume();
     ui->cpu1_on = st.dual_core;
     ui->route = (uint8_t)synth_route();
@@ -352,12 +399,22 @@ static void refresh(void)
             ui->toast_until_ms = now + 300;
         } else if (smf_playing()) {                    /* the clock, then as much of the name as fits */
             uint32_t p = smf_position_ms() / 1000;
-            snprintf(ui->toast, sizeof ui->toast, "%s%u:%02u %s", smf_paused() ? "II " : "",
+            static const char *const marks[ORDER_MODES] = { "", "F ", "1 ", "S " };
+            snprintf(ui->toast, sizeof ui->toast, "%s%s%u:%02u %s", marks[order_get()], smf_paused() ? "II " : "",
                      (unsigned)(p / 60), (unsigned)(p % 60), song_name);
             ui->toast_until_ms = now + 300;
         }
     }
-    if (smf_take_finished() && !play_step(1)) toast("END OF FOLDER");
+    /* the end of a song: the next one starts a second after its last note has faded (5 s at most) */
+    if (smf_take_finished()) { song_ended = true; ended_ms = quiet_ms = now; }
+    if (song_ended) {
+        if (st.partials) quiet_ms = now;
+        if (now - quiet_ms >= 1000u || now - ended_ms >= 5000u) {
+            song_ended = false;
+            if (order_get() == ORDER_ONE) start_song();
+            else if (!play_step(1)) toast("END OF FOLDER");
+        }
+    }
     ui->now_playing = (int16_t)(smf_playing() && song_idx >= 0 && !strcmp(files_cwd_full(), song_dir) ? song_idx : -1);
     ui_update(ui, now);
 }
@@ -380,7 +437,6 @@ void app_main(void)
     }
     bool usb_host = usb_host_setting();
     ui = heap_caps_calloc(1, sizeof *ui, MALLOC_CAP_INTERNAL);
-    chan_prog = heap_caps_calloc(16, 1, MALLOC_CAP_INTERNAL);
     song_dir = heap_caps_calloc(1, 192, MALLOC_CAP_INTERNAL);
     song_name = heap_caps_calloc(1, 64, MALLOC_CAP_INTERNAL);
     display_init();
@@ -397,7 +453,8 @@ void app_main(void)
     if (saved_mode <= SYNTH_GM && saved_mode != SYNTH_AUTO) synth_set_mode((enum synth_mode)saved_mode);
     if (!keyboard_init(bus))
         ESP_LOGE(TAG, "keyboard not found");
-    send_program();
+    battery_init();
+    order_init(esp_random);
     smf_init();
     usbmidi_start(usb_host);
     if (files_mount()) files_list();                   /* (again when the browser opens, if no card now) */
